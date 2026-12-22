@@ -2,11 +2,6 @@
 # -*- coding: utf-8 -*-
 """
 Kindleアプリ画面を自動キャプチャしてPDF化する学習用スクリプト
-
-【注意】
-- 画面に表示されている内容のスクリーンショットのみ
-- DRM回避は一切行わない
-- 私的利用限定
 """
 
 import argparse
@@ -29,6 +24,8 @@ HAS_WIN32 = False
 try:
     import win32gui
     import win32con
+    import win32process
+    import win32api
     HAS_WIN32 = True
 except ImportError:
     pass
@@ -38,7 +35,6 @@ try:
     HAS_PYGETWINDOW = True
 except ImportError:
     HAS_PYGETWINDOW = False
-    print("[警告] pygetwindow が使えません。")
 
 try:
     import mss
@@ -53,83 +49,97 @@ def log(msg: str) -> None:
 
 
 def get_kindle_hwnd() -> Optional[int]:
-    """Kindleウィンドウのhwndを取得"""
     if not HAS_WIN32:
         return None
-    hwnds = []
+    candidates = []
     def callback(hwnd, extra):
         if win32gui.IsWindowVisible(hwnd):
             title = win32gui.GetWindowText(hwnd)
             if config.WINDOW_TITLE_KEYWORD.lower() in title.lower():
-                # 大きさでフィルタ（小さいウィンドウを除外）
                 try:
                     rect = win32gui.GetWindowRect(hwnd)
                     w = rect[2] - rect[0]
                     h = rect[3] - rect[1]
-                    if w > 200 and h > 200:
-                        extra.append((hwnd, w * h))
+                    if w > 300 and h > 300:
+                        extra.append((hwnd, w * h, title))
                 except Exception:
                     pass
         return True
-    win32gui.EnumWindows(callback, hwnds)
-    if not hwnds:
+    win32gui.EnumWindows(callback, candidates)
+    if not candidates:
         return None
-    # 最も大きいものを選択
-    hwnds.sort(key=lambda x: x[1], reverse=True)
-    return hwnds[0][0]
+    candidates.sort(key=lambda x: x[1], reverse=True)
+    return candidates[0][0]
 
 
 def force_activate_window(hwnd: int) -> bool:
-    """Windowsで強制的にウィンドウを前面にする"""
+    """AttachThreadInput を使った強力フォーカス"""
     if not HAS_WIN32 or not hwnd:
         return False
     try:
+        # 最小化されていたら復元
         if win32gui.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            time.sleep(0.3)
+
+        foreground = win32gui.GetForegroundWindow()
+        current_thread = win32api.GetCurrentThreadId()
+        target_thread = win32process.GetWindowThreadProcessId(hwnd)[0]
+        foreground_thread = win32process.GetWindowThreadProcessId(foreground)[0] if foreground else 0
+
+        # スレッド入力を一時的に接続
+        if foreground_thread and foreground_thread != current_thread:
+            win32process.AttachThreadInput(current_thread, foreground_thread, True)
+        if target_thread != current_thread:
+            win32process.AttachThreadInput(current_thread, target_thread, True)
+
         win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
         win32gui.BringWindowToTop(hwnd)
         win32gui.SetForegroundWindow(hwnd)
+
+        # 切り離す
+        if target_thread != current_thread:
+            win32process.AttachThreadInput(current_thread, target_thread, False)
+        if foreground_thread and foreground_thread != current_thread:
+            win32process.AttachThreadInput(current_thread, foreground_thread, False)
+
         time.sleep(config.ACTIVATE_WAIT_SEC)
         return True
     except Exception as e:
-        print(f"[警告] アクティブ化失敗: {e}")
+        print(f"[警告] force_activate失敗: {e}")
         return False
 
 
+def click_center_of_window(hwnd: int) -> None:
+    """ウィンドウ中央をクリックしてフォーカスを確実にする"""
+    if not HAS_WIN32 or not hwnd:
+        return
+    try:
+        rect = win32gui.GetWindowRect(hwnd)
+        left, top, right, bottom = rect
+        cx = (left + right) // 2
+        cy = (top + bottom) // 2
+        # 画面座標でクリック
+        pyautogui.click(cx, cy)
+        time.sleep(0.25)
+    except Exception as e:
+        print(f"[警告] クリック失敗: {e}")
+
+
 def find_kindle_window() -> Optional[Tuple[int, int, int, int]]:
-    """Kindleウィンドウを検出し、前面にして領域を返す"""
     if not HAS_PYGETWINDOW:
         return None
-
     try:
         windows = gw.getWindowsWithTitle(config.WINDOW_TITLE_KEYWORD)
         if not windows:
-            log("Kindleウィンドウが見つかりませんでした")
             return None
-
         target = max(windows, key=lambda w: w.width * w.height)
         if target.width <= 100 or target.height <= 100:
-            log("検出したウィンドウが小さすぎます")
             return None
 
-        # hwndを取得して強制アクティブ化
-        hwnd = None
-        if HAS_WIN32:
-            if hasattr(target, "_hWnd"):
-                hwnd = target._hWnd
-            else:
-                hwnd = get_kindle_hwnd()
-            if hwnd:
-                force_activate_window(hwnd)
-
-        if not hwnd:
-            try:
-                if target.isMinimized:
-                    target.restore()
-                target.activate()
-                time.sleep(config.ACTIVATE_WAIT_SEC)
-            except Exception:
-                pass
+        hwnd = get_kindle_hwnd()
+        if hwnd:
+            force_activate_window(hwnd)
 
         left = max(0, target.left)
         top = max(0, target.top)
@@ -144,23 +154,20 @@ def find_kindle_window() -> Optional[Tuple[int, int, int, int]]:
 
         if width < 100 or height < 100:
             return None
-
         return (left, top, width, height)
-
     except Exception as e:
-        print(f"[警告] ウィンドウ検出エラー: {e}")
+        print(f"[警告] find_kindle_window: {e}")
         return None
 
 
-def ensure_kindle_active() -> None:
-    """ページ送り前にKindleを必ず前面にする"""
-    if HAS_WIN32:
-        hwnd = get_kindle_hwnd()
-        if hwnd:
-            force_activate_window(hwnd)
-            return
-    # フォールバック
-    find_kindle_window()
+def ensure_kindle_ready_for_key() -> None:
+    """ページ送り前に必ず呼ぶ：フォーカス + 中央クリック"""
+    hwnd = get_kindle_hwnd()
+    if hwnd:
+        force_activate_window(hwnd)
+        click_center_of_window(hwnd)
+    else:
+        find_kindle_window()
 
 
 def capture_region(region: Optional[Tuple[int, int, int, int]]) -> Image.Image:
@@ -173,8 +180,7 @@ def capture_region(region: Optional[Tuple[int, int, int, int]]) -> Image.Image:
                 left, top, width, height = region
                 monitor = {"left": int(left), "top": int(top), "width": int(width), "height": int(height)}
                 shot = sct.grab(monitor)
-            img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-            return img
+            return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     else:
         if region is None:
             return pyautogui.screenshot()
@@ -213,10 +219,11 @@ def create_dummy_image(page_num: int) -> Image.Image:
 
 
 def send_page_turn() -> None:
-    """ページ送り（必ず前面化してから送信）"""
-    ensure_kindle_active()
+    """フォーカス確保 → 中央クリック → キー送信"""
+    ensure_kindle_ready_for_key()
     try:
         pyautogui.press(config.PAGE_TURN_KEY)
+        log(f"ページ送りキー '{config.PAGE_TURN_KEY}' を送信")
     except Exception as e:
         print(f"[警告] キー送信失敗: {e}")
 
@@ -271,22 +278,14 @@ def run_test_mode(pages: int, output_pdf: Path) -> None:
 
 def run_manual_mode(pages: int, output_pdf: Path) -> None:
     log("=== 手動モード ===")
-    print("\n【操作方法】")
-    print("  Enter → 現在の画面をキャプチャ")
-    print("  q     → 終了してPDF作成")
-    print("-" * 40)
-
+    print("\nEnter = キャプチャ / q = 終了")
     region = find_kindle_window()
-    if not region:
-        print("[!] Kindleウィンドウが検出できません。フルスクリーンで撮影します。")
-
     temp_dir = Path(config.TEMP_IMAGE_DIR)
     temp_dir.mkdir(exist_ok=True)
     image_paths = []
     count = 0
-
     while count < pages:
-        user_input = input(f"[{count+1}/{pages}] Enter=キャプチャ / q=終了 > ").strip().lower()
+        user_input = input(f"[{count+1}/{pages}] > ").strip().lower()
         if user_input == "q":
             break
         try:
@@ -300,25 +299,21 @@ def run_manual_mode(pages: int, output_pdf: Path) -> None:
             log(f"キャプチャ完了: {path.name}")
         except Exception as e:
             print(f"[エラー] {e}")
-
     if image_paths:
         images_to_pdf(image_paths, output_pdf)
         print(f"\n[完了] {output_pdf} ({len(image_paths)}ページ)")
-    else:
-        print("[情報] キャプチャされた画像がありません")
 
 
 def run_auto_mode(pages: int, output_pdf: Path) -> None:
     log("=== 自動モード ===")
     print(f"\n{pages} ページを自動キャプチャします。")
-    print("▶ Kindleアプリを開いて、キャプチャしたいページを表示しておいてください。")
-    print("▶ 5秒後にKindleウィンドウを前面にして撮影を開始します。")
-    print("   (ターミナルはそのままでOKです)")
+    print("▶ Kindleを開いてターゲットページを表示しておいてください。")
+    print("▶ 5秒後に開始します（ターミナルはそのままでOK）")
     time.sleep(5)
 
     region = find_kindle_window()
     if not region:
-        print("[!] Kindleウィンドウが検出できませんでした。フルスクリーンで撮影します。")
+        print("[!] Kindleウィンドウ検出失敗 → フルスクリーンで撮影")
         time.sleep(2)
 
     temp_dir = Path(config.TEMP_IMAGE_DIR)
@@ -327,7 +322,7 @@ def run_auto_mode(pages: int, output_pdf: Path) -> None:
 
     for i in range(1, pages + 1):
         try:
-            # 毎回アクティブ化（重要）
+            # 毎回ウィンドウ位置を取得（座標変更対策）
             region = find_kindle_window() or region
 
             img = capture_region(region)
@@ -338,12 +333,11 @@ def run_auto_mode(pages: int, output_pdf: Path) -> None:
             log(f"キャプチャ完了: {path.name} ({i}/{pages})")
 
             if i < pages:
-                # ページ送り前に必ず前面化
-                send_page_turn()
+                send_page_turn()          # 中でフォーカス+click+キー
                 time.sleep(config.DRAW_WAIT_SEC)
 
         except KeyboardInterrupt:
-            print("\n[中断] Ctrl+C で中断されました")
+            print("\n[中断] Ctrl+C")
             break
         except Exception as e:
             print(f"[エラー] ページ {i}: {e}")
@@ -353,7 +347,7 @@ def run_auto_mode(pages: int, output_pdf: Path) -> None:
         images_to_pdf(image_paths, output_pdf)
         print(f"\n[完了] {output_pdf} ({len(image_paths)}ページ)")
     else:
-        print("[情報] キャプチャされた画像がありません")
+        print("キャプチャ画像がありません")
 
 
 def cleanup_temp_images() -> None:
