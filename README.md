@@ -10,7 +10,7 @@ Kindleアプリの画面を自動キャプチャしてPDF化する学習用プ�
 
 ## 必要環境
 
-- Windows 11（Mac/Linuxでも動作可能）
+- Windows 11（Mac/Linuxで動くのはテストモードのみ）
 - Python 3.10以上
 
 ## インストール
@@ -53,7 +53,9 @@ python capture.py --mode manual --pages 50 --output mybook.pdf
 python capture.py --mode auto --pages 100 --output mybook.pdf
 ```
 
-- 実行後3秒の猶予があるので、その間にKindleを前面にする
+- Kindleは背面のままで構いません（最小化はしない）
+- 新しいKindle（Microsoft Store版）と旧 Kindle for PC の両方に対応
+- ページが進まなくなったら、本の終わりとみなして自動で終了します
 - 途中で止めたい場合は **Ctrl + C**
 
 ---
@@ -97,9 +99,11 @@ python capture.py --mode manual --pages 100 --output 本の名前.pdf
 
 | 設定項目 | 意味 | おすすめ値 |
 |---------|------|----------|
-| `DRAW_WAIT_SEC` | ページめくり後の待ち時間 | 1.0〜2.0 |
-| `CROP_TOP_RATIO` | 上の余白を切る割合 | 0.05〜0.10 |
-| `CROP_BOTTOM_RATIO` | 下の余白を切る割合 | 0.03〜0.08 |
+| `PAGE_TURN_KEY` | （旧アプリのみ）ページ送りのキー。`pagedown` は綴じ方向に関係なく「次へ」 | `pagedown` |
+| `PAGE_TURN_METHOD` | （旧アプリのみ）キーの送り方（`auto` / `post` / `foreground`） | `auto` |
+| `PAGE_STABLE_SEC` | 描画完了とみなすまでの静止時間 | 0.6〜1.0 |
+| `TRIM_BLACK_BARS` | 表紙などの黒い余白を自動で切る | `True` |
+| `CROP_*_RATIO` | 自動検出のあと、さらに切る割合 | 0.0 |
 | `JPEG_QUALITY` | PDFの画質（高いほど綺麗・重い） | 70〜85 |
 
 ---
