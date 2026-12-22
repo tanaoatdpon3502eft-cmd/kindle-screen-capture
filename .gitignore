@@ -1,0 +1,9 @@
+# 撮影した画像と生成したPDF（公開しない）
+*.pdf
+captured_images/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
