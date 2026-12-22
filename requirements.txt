@@ -3,3 +3,4 @@ mss>=9.0.1
 Pillow>=10.0.0
 pygetwindow>=0.0.9
 fpdf2>=2.7.0
+pywin32>=306; sys_platform == 'win32'
